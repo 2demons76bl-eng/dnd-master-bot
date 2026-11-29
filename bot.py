@@ -47,6 +47,16 @@ DS = DeepSeekClient(
 )
 
 # ── labels ──────────────────────────────────────────────
+EVENT_LABELS = {
+    "rare":     "🌙 Редкие (раз в 5–8 ходов)",
+    "normal":   "☁️ Средние (раз в 3–4 хода)",
+    "frequent": "⚡ Частые (каждые 1–2 хода)",
+    "chaos":    "🌪 Хаос (в любой момент)",
+}
+DICE_SYS_LABELS = {
+    "auto": "🎲 С кубиками (мастер решает когда)",
+    "none": "📜 Без кубиков (нарративно)",
+}
 RATING_LABELS = {
     "0+":   "🟢 0+ — семейное",
     "16+":  "🟡 16+ — тёмные темы",
@@ -121,15 +131,33 @@ def diff_kb(current: str):
         rows.append([InlineKeyboardButton(mark + label, callback_data=f"set_diff_{k}")])
     return InlineKeyboardMarkup(rows)
 
+def events_kb(current: str):
+    rows = []
+    for k, label in EVENT_LABELS.items():
+        mark = "✅ " if k == current else ""
+        rows.append([InlineKeyboardButton(mark + label, callback_data=f"set_ev_{k}")])
+    return InlineKeyboardMarkup(rows)
+
+def dice_sys_kb(current: str):
+    rows = []
+    for k, label in DICE_SYS_LABELS.items():
+        mark = "✅ " if k == current else ""
+        rows.append([InlineKeyboardButton(mark + label, callback_data=f"set_dice_{k}")])
+    return InlineKeyboardMarkup(rows)
+
 def settings_kb(opts: dict):
-    r = RATING_LABELS.get(opts.get("rating","18+"), "?")
-    d = DYNAMIC_LABELS.get(opts.get("dynamic","balanced"), "?")
+    r  = RATING_LABELS.get(opts.get("rating","18+"), "?")
+    d  = DYNAMIC_LABELS.get(opts.get("dynamic","balanced"), "?")
     df = DIFF_LABELS.get(opts.get("diff","normal"), "?")
+    ev = EVENT_LABELS.get(opts.get("events","normal"), "?")
+    ds = DICE_SYS_LABELS.get(opts.get("dice_sys","auto"), "?")
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"Рейтинг: {r}", callback_data="open_rating")],
-        [InlineKeyboardButton(f"Динамика: {d}", callback_data="open_dynamic")],
-        [InlineKeyboardButton(f"Сложность: {df}", callback_data="open_diff")],
-        [InlineKeyboardButton("✅ Готово", callback_data="settings_done")],
+        [InlineKeyboardButton(f"Рейтинг: {r}",    callback_data="open_rating")],
+        [InlineKeyboardButton(f"Динамика: {d}",   callback_data="open_dynamic")],
+        [InlineKeyboardButton(f"Сложность: {df}",  callback_data="open_diff")],
+        [InlineKeyboardButton(f"События: {ev}",    callback_data="open_events")],
+        [InlineKeyboardButton(f"Кубики: {ds}",    callback_data="open_dice_sys")],
+        [InlineKeyboardButton("✅ Готово",         callback_data="settings_done")],
     ])
 
 def newgame_start_kb():
@@ -182,7 +210,9 @@ def opts_summary(opts: dict) -> str:
     r  = RATING_LABELS.get(opts.get("rating","18+"), opts.get("rating","?"))
     d  = DYNAMIC_LABELS.get(opts.get("dynamic","balanced"), opts.get("dynamic","?"))
     df = DIFF_LABELS.get(opts.get("diff","normal"), opts.get("diff","?"))
-    return f"Рейтинг: {r}\nДинамика: {d}\nСложность: {df}"
+    ev = EVENT_LABELS.get(opts.get("events","normal"), opts.get("events","?"))
+    ds = DICE_SYS_LABELS.get(opts.get("dice_sys","auto"), opts.get("dice_sys","?"))
+    return f"Рейтинг: {r}\nДинамика: {d}\nСложность: {df}\nСобытия: {ev}\nКубики: {ds}"
 
 # ── game turn ─────────────────────────────────────────────
 async def do_turn(uid: int, player_text: str) -> str:
@@ -402,6 +432,22 @@ async def callback_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             "Брутал — смерть с первого провала, без шансов",
             parse_mode=ParseMode.MARKDOWN, reply_markup=diff_kb(opts.get("diff","normal")))
 
+    elif data == "open_events":
+        await q.edit_message_text(
+            "⚡ *Частота случайных событий:*\n\n"
+            "🌙 Редкие — мир спокоен, события редки (раз в 5–8 ходов)\n"
+            "☁️ Средние — живой мир, события каждые 3–4 хода\n"
+            "⚡ Частые — постоянное давление, каждые 1–2 хода\n"
+            "🌪 Хаос — событие может случиться в любой момент",
+            parse_mode=ParseMode.MARKDOWN, reply_markup=events_kb(opts.get("events","normal")))
+
+    elif data == "open_dice_sys":
+        await q.edit_message_text(
+            "🎲 *Система кубиков:*\n\n"
+            "С кубиками — мастер сам решает когда бросать, исходы случайны и жёстки по сложности\n"
+            "Без кубиков — нарративный режим, мастер определяет исход по логике ситуации",
+            parse_mode=ParseMode.MARKDOWN, reply_markup=dice_sys_kb(opts.get("dice_sys","auto")))
+
     # ── setting values ──
     elif data.startswith("set_rating_"):
         opts["rating"] = data[len("set_rating_"):]
@@ -419,6 +465,20 @@ async def callback_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     elif data.startswith("set_diff_"):
         opts["diff"] = data[len("set_diff_"):]
+        save(uid, S)
+        await q.edit_message_text(
+            f"⚙️ *Настройки*\n\n{opts_summary(opts)}",
+            parse_mode=ParseMode.MARKDOWN, reply_markup=settings_kb(opts))
+
+    elif data.startswith("set_ev_"):
+        opts["events"] = data[len("set_ev_"):]
+        save(uid, S)
+        await q.edit_message_text(
+            f"⚙️ *Настройки*\n\n{opts_summary(opts)}",
+            parse_mode=ParseMode.MARKDOWN, reply_markup=settings_kb(opts))
+
+    elif data.startswith("set_dice_"):
+        opts["dice_sys"] = data[len("set_dice_"):]
         save(uid, S)
         await q.edit_message_text(
             f"⚙️ *Настройки*\n\n{opts_summary(opts)}",
