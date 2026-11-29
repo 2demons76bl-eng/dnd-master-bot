@@ -48,14 +48,24 @@ DS = DeepSeekClient(
 
 # ── labels ──────────────────────────────────────────────
 EVENT_LABELS = {
-    "rare":     "🌙 Редкие (раз в 5–8 ходов)",
-    "normal":   "☁️ Средние (раз в 3–4 хода)",
-    "frequent": "⚡ Частые (каждые 1–2 хода)",
+    "rare":     "🌙 Редкие (раз в 5-8 ходов)",
+    "normal":   "☁️ Средние (раз в 3-4 хода)",
+    "frequent": "⚡ Частые (каждые 1-2 хода)",
     "chaos":    "🌪 Хаос (в любой момент)",
 }
 DICE_SYS_LABELS = {
     "auto": "🎲 С кубиками (мастер решает когда)",
     "none": "📜 Без кубиков (нарративно)",
+}
+NARR_LABELS = {
+    "literary":   "📖 Литературный",
+    "normal":     "💬 Обычный",
+    "colloquial": "🗣 Бытовой",
+    "crude":      "🔞 Грубый",
+}
+LIMB_LABELS = {
+    True:  "🩸 Включено",
+    False: "🚫 Выключено",
 }
 RATING_LABELS = {
     "0+":   "🟢 0+ — семейное",
@@ -131,6 +141,21 @@ def diff_kb(current: str):
         rows.append([InlineKeyboardButton(mark + label, callback_data=f"set_diff_{k}")])
     return InlineKeyboardMarkup(rows)
 
+def narr_kb(current: str):
+    rows = []
+    for k, label in NARR_LABELS.items():
+        mark = "✅ " if k == current else ""
+        rows.append([InlineKeyboardButton(mark + label, callback_data=f"set_narr_{k}")])
+    return InlineKeyboardMarkup(rows)
+
+def limb_kb(current: bool):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(("✅ " if current else "") + "🩸 Включить отрубание конечностей",
+                              callback_data="set_limb_true")],
+        [InlineKeyboardButton(("✅ " if not current else "") + "🚫 Выключить",
+                              callback_data="set_limb_false")],
+    ])
+
 def events_kb(current: str):
     rows = []
     for k, label in EVENT_LABELS.items():
@@ -145,19 +170,30 @@ def dice_sys_kb(current: str):
         rows.append([InlineKeyboardButton(mark + label, callback_data=f"set_dice_{k}")])
     return InlineKeyboardMarkup(rows)
 
+def narr_kb(current: str):
+    rows = []
+    for k, label in NARR_LABELS.items():
+        mark = "✅ " if k == current else ""
+        rows.append([InlineKeyboardButton(mark + label, callback_data=f"set_narr_{k}")])
+    return InlineKeyboardMarkup(rows)
+
 def settings_kb(opts: dict):
     r  = RATING_LABELS.get(opts.get("rating","18+"), "?")
     d  = DYNAMIC_LABELS.get(opts.get("dynamic","balanced"), "?")
     df = DIFF_LABELS.get(opts.get("diff","normal"), "?")
     ev = EVENT_LABELS.get(opts.get("events","normal"), "?")
     ds = DICE_SYS_LABELS.get(opts.get("dice_sys","auto"), "?")
+    nr = NARR_LABELS.get(opts.get("narr_style","normal"), "?")
+    lb = "🩸 Вкл" if opts.get("limb_loss") else "🚫 Выкл"
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"Рейтинг: {r}",    callback_data="open_rating")],
-        [InlineKeyboardButton(f"Динамика: {d}",   callback_data="open_dynamic")],
-        [InlineKeyboardButton(f"Сложность: {df}",  callback_data="open_diff")],
-        [InlineKeyboardButton(f"События: {ev}",    callback_data="open_events")],
-        [InlineKeyboardButton(f"Кубики: {ds}",    callback_data="open_dice_sys")],
-        [InlineKeyboardButton("✅ Готово",         callback_data="settings_done")],
+        [InlineKeyboardButton(f"Рейтинг: {r}",                 callback_data="open_rating")],
+        [InlineKeyboardButton(f"Динамика: {d}",                callback_data="open_dynamic")],
+        [InlineKeyboardButton(f"Сложность: {df}",              callback_data="open_diff")],
+        [InlineKeyboardButton(f"События: {ev}",                callback_data="open_events")],
+        [InlineKeyboardButton(f"Кубики: {ds}",                 callback_data="open_dice_sys")],
+        [InlineKeyboardButton(f"Стиль: {nr}",                  callback_data="open_narr")],
+        [InlineKeyboardButton(f"Конечности: {lb}",             callback_data="open_limb")],
+        [InlineKeyboardButton("✅ Готово",                      callback_data="settings_done")],
     ])
 
 def newgame_start_kb():
@@ -207,12 +243,15 @@ def parse_state_block(raw: str):
     return text.strip(), patch
 
 def opts_summary(opts: dict) -> str:
-    r  = RATING_LABELS.get(opts.get("rating","18+"), opts.get("rating","?"))
-    d  = DYNAMIC_LABELS.get(opts.get("dynamic","balanced"), opts.get("dynamic","?"))
-    df = DIFF_LABELS.get(opts.get("diff","normal"), opts.get("diff","?"))
-    ev = EVENT_LABELS.get(opts.get("events","normal"), opts.get("events","?"))
-    ds = DICE_SYS_LABELS.get(opts.get("dice_sys","auto"), opts.get("dice_sys","?"))
-    return f"Рейтинг: {r}\nДинамика: {d}\nСложность: {df}\nСобытия: {ev}\nКубики: {ds}"
+    r  = RATING_LABELS.get(opts.get("rating","18+"), "?")
+    d  = DYNAMIC_LABELS.get(opts.get("dynamic","balanced"), "?")
+    df = DIFF_LABELS.get(opts.get("diff","normal"), "?")
+    ev = EVENT_LABELS.get(opts.get("events","normal"), "?")
+    ds = DICE_SYS_LABELS.get(opts.get("dice_sys","auto"), "?")
+    nr = NARR_LABELS.get(opts.get("narr_style","normal"), "?")
+    lb = "🩸 Вкл" if opts.get("limb_loss") else "🚫 Выкл"
+    return (f"Рейтинг: {r}\nДинамика: {d}\nСложность: {df}\n"
+            f"События: {ev}\nКубики: {ds}\nСтиль: {nr}\nКонечности: {lb}")
 
 # ── game turn ─────────────────────────────────────────────
 async def do_turn(uid: int, player_text: str) -> str:
@@ -444,9 +483,27 @@ async def callback_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     elif data == "open_dice_sys":
         await q.edit_message_text(
             "🎲 *Система кубиков:*\n\n"
-            "С кубиками — мастер сам решает когда бросать, исходы случайны и жёстки по сложности\n"
-            "Без кубиков — нарративный режим, мастер определяет исход по логике ситуации",
+            "С кубиками — мастер сам решает когда бросать, исходы жёсткие по сложности\n"
+            "Без кубиков — нарративный режим, мастер определяет исход по логике",
             parse_mode=ParseMode.MARKDOWN, reply_markup=dice_sys_kb(opts.get("dice_sys","auto")))
+
+    elif data == "open_narr":
+        await q.edit_message_text(
+            "📖 *Стиль повествования:*\n\n"
+            "Литературный — богатый язык, метафоры, художественность\n"
+            "Обычный — чёткий и ясный, без излишеств\n"
+            "Бытовой — разговорный, просторечия, живые NPC\n"
+            "Грубый — прямолинейный, мат уместен, мир без прикрас",
+            parse_mode=ParseMode.MARKDOWN, reply_markup=narr_kb(opts.get("narr_style","normal")))
+
+    elif data == "open_limb":
+        await q.edit_message_text(
+            "🩸 *Отрубание конечностей:*\n\n"
+            "Если включено — мастер отслеживает состояние каждой конечности.\n"
+            "Травмы дают реальные штрафы: отрубленная рука = нельзя держать щит,\n"
+            "потерянный палец = помеха к стрельбе из лука, сломанная нога = нельзя бежать.\n"
+            "Болезни тоже накладывают эффекты.",
+            parse_mode=ParseMode.MARKDOWN, reply_markup=limb_kb(opts.get("limb_loss", False)))
 
     # ── setting values ──
     elif data.startswith("set_rating_"):
@@ -480,8 +537,19 @@ async def callback_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     elif data.startswith("set_dice_"):
         opts["dice_sys"] = data[len("set_dice_"):]
         save(uid, S)
-        await q.edit_message_text(
-            f"⚙️ *Настройки*\n\n{opts_summary(opts)}",
+        await q.edit_message_text(f"⚙️ *Настройки*\n\n{opts_summary(opts)}",
+            parse_mode=ParseMode.MARKDOWN, reply_markup=settings_kb(opts))
+
+    elif data.startswith("set_narr_"):
+        opts["narr_style"] = data[len("set_narr_"):]
+        save(uid, S)
+        await q.edit_message_text(f"⚙️ *Настройки*\n\n{opts_summary(opts)}",
+            parse_mode=ParseMode.MARKDOWN, reply_markup=settings_kb(opts))
+
+    elif data in ("set_limb_true", "set_limb_false"):
+        opts["limb_loss"] = (data == "set_limb_true")
+        save(uid, S)
+        await q.edit_message_text(f"⚙️ *Настройки*\n\n{opts_summary(opts)}",
             parse_mode=ParseMode.MARKDOWN, reply_markup=settings_kb(opts))
 
     # ── reset ──
