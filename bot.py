@@ -1,10 +1,9 @@
 """
-D&D Мастер — Telegram бот
-Запуск: python bot.py
+D&D Мастер — Telegram бот с кнопками
 """
 import asyncio, json, logging, os, re
 from pathlib import Path
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
     CallbackQueryHandler, ContextTypes, filters
@@ -32,38 +31,103 @@ def load_config() -> dict:
             if line and "=" in line and not line.startswith("#"):
                 k, _, v = line.partition("=")
                 cfg[k.strip()] = v.strip()
-    # env vars override file
+    # env vars override file (strip whitespace from values)
     for k in ["DEEPSEEK_API_KEY", "TELEGRAM_BOT_TOKEN", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL"]:
-        if os.environ.get(k):
-            cfg[k] = os.environ[k]
+        val = os.environ.get(k, "").strip()
+        if val:
+            cfg[k] = val
     return cfg
 
 CFG = load_config()
-BOT_TOKEN = CFG.get("TELEGRAM_BOT_TOKEN", "")
+BOT_TOKEN = CFG.get("TELEGRAM_BOT_TOKEN", "").strip()
+
+log.info("API KEY (last 6): ...%s", CFG.get("DEEPSEEK_API_KEY", "")[-6:])
+log.info("BASE URL: %s", CFG.get("DEEPSEEK_BASE_URL", ""))
+log.info("MODEL: %s", CFG.get("DEEPSEEK_MODEL", ""))
+
 DS = DeepSeekClient(
-    api_key=CFG.get("DEEPSEEK_API_KEY", ""),
-    base_url=CFG.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
-    model=CFG.get("DEEPSEEK_MODEL", "deepseek-chat"),
+    api_key=CFG.get("DEEPSEEK_API_KEY", "").strip(),
+    base_url=CFG.get("DEEPSEEK_BASE_URL", "https://ai.starimg.ru/v1").strip(),
+    model=CFG.get("DEEPSEEK_MODEL", "deepseek-v4-pro-0813").strip(),
 )
 
-# ---- helpers ----
-def escape_md(text: str) -> str:
-    """Escape only *_ for Markdown v1 (safe enough for our output)."""
-    return text
+# ---- keyboard helpers ----
+def main_keyboard():
+    """Постоянная клавиатура внизу."""
+    return ReplyKeyboardMarkup(
+        [
+            ["⚔️ Мой герой", "🎒 Инвентарь", "👥 Команда"],
+            ["🎲 Бросить d20", "📖 Дневник", "🧵 Нити сюжета"],
+            ["➕ Новая игра", "❓ Помощь"],
+        ],
+        resize_keyboard=True,
+        input_field_placeholder="Что делает твой герой?",
+    )
 
+def dice_keyboard():
+    """Инлайн кнопки для бросков кубиков."""
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("d4", callback_data="roll_d4"),
+            InlineKeyboardButton("d6", callback_data="roll_d6"),
+            InlineKeyboardButton("d8", callback_data="roll_d8"),
+            InlineKeyboardButton("d10", callback_data="roll_d10"),
+        ],
+        [
+            InlineKeyboardButton("d12", callback_data="roll_d12"),
+            InlineKeyboardButton("d20", callback_data="roll_d20"),
+            InlineKeyboardButton("d100", callback_data="roll_d100"),
+        ],
+        [
+            InlineKeyboardButton("2d6", callback_data="roll_2d6"),
+            InlineKeyboardButton("2d6+3", callback_data="roll_2d6+3"),
+            InlineKeyboardButton("d20+5", callback_data="roll_d20+5"),
+        ],
+    ])
+
+def confirm_new_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Да, новая игра", callback_data="confirm_new")],
+        [InlineKeyboardButton("❌ Отмена", callback_data="cancel_new")],
+    ])
+
+def confirm_reset_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Да, сбросить всё", callback_data="confirm_reset")],
+        [InlineKeyboardButton("❌ Отмена", callback_data="cancel_reset")],
+    ])
+
+def game_action_keyboard():
+    """Инлайн подсказки действий после ответа мастера."""
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🎲 Бросить кубик", callback_data="show_dice"),
+            InlineKeyboardButton("🧭 Осмотреться", callback_data="action_look"),
+        ],
+        [
+            InlineKeyboardButton("💬 Заговорить с NPC", callback_data="action_talk"),
+            InlineKeyboardButton("⚔️ Атаковать", callback_data="action_attack"),
+        ],
+        [
+            InlineKeyboardButton("🏃 Отступить", callback_data="action_flee"),
+            InlineKeyboardButton("🎒 Инвентарь", callback_data="show_inv"),
+        ],
+    ])
+
+# ---- helpers ----
 def chunk(text: str, size: int = 4000):
-    """Split text into chunks <= size chars."""
     while text:
         yield text[:size]
         text = text[size:]
 
-async def send_long(update: Update, text: str, parse_mode=None):
-    for part in chunk(text):
-        await update.effective_message.reply_text(part, parse_mode=parse_mode)
+async def send_long(update: Update, text: str, parse_mode=None, reply_markup=None):
+    parts = list(chunk(text))
+    for i, part in enumerate(parts):
+        km = reply_markup if i == len(parts) - 1 else None
+        await update.effective_message.reply_text(part, parse_mode=parse_mode, reply_markup=km)
 
 # ---- state patch parser ----
-def parse_state_block(raw: str) -> tuple[str, dict]:
-    """Return (narrative_text, patch_dict). Removes ```state block from text."""
+def parse_state_block(raw: str) -> tuple:
     m = re.search(r"```(?:state|json)?\s*([\s\S]*?)```", raw)
     patch = {}
     text = raw
@@ -75,7 +139,6 @@ def parse_state_block(raw: str) -> tuple[str, dict]:
             patch = json.loads(blob[start:end])
         except Exception as e:
             log.warning("state parse error: %s", e)
-    # clean markdown stars/headers from narrative
     text = re.sub(r"\*\*|__", "", text)
     text = re.sub(r"^#{1,3}\s+", "", text, flags=re.MULTILINE)
     return text.strip(), patch
@@ -89,7 +152,6 @@ async def do_turn(uid: int, player_text: str) -> str:
     history = S["msgs"][-12:]
     ctx = state_text(S)
     pool = dice_pool()
-
     system_prompt = ONE_SYS + f"\n\nТЕКУЩЕЕ СОСТОЯНИЕ:\n{ctx}\n\n{pool}"
 
     messages = [{"role": "system", "content": system_prompt}]
@@ -110,7 +172,6 @@ async def do_turn(uid: int, player_text: str) -> str:
     S["msgs"].append({"role": "assistant", "content": assistant_msg, "chg": changes, "scene": S.get("scene", "")})
     save(uid, S)
 
-    # Build output for Telegram
     out = []
     if rolls:
         out.append("\n".join(f"🎲 {r}" for r in rolls))
@@ -124,70 +185,52 @@ async def do_turn(uid: int, player_text: str) -> str:
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     S = load(uid)
+    name = update.effective_user.first_name or "авантюрист"
     text = (
-        "⚔️ *Мастер подземелий* — D&D 5e\n\n"
-        "Привет, авантюрист! Я твой личный мастер игры на базе DeepSeek.\n\n"
-        "Как начать:\n"
-        "• /new — начать новую игру\n"
-        "• /char — карточка героя\n"
-        "• /inv — инвентарь\n"
-        "• /party — команда\n"
-        "• /roll d20 — бросить кубик\n"
-        "• /diary — последние записи дневника\n"
-        "• /threads — сюжетные нити\n"
-        "• /reset — сбросить всё и начать заново\n\n"
-        "Или просто напиши, что делает твой герой — и мастер ответит!"
+        f"⚔️ *Мастер подземелий* — D&D 5e\n\n"
+        f"Привет, {name}! Я твой личный мастер игры на базе DeepSeek.\n\n"
+        f"Просто напиши что делает твой герой — и мастер ответит.\n"
+        f"Или нажми *➕ Новая игра* чтобы начать приключение!"
     )
     if S["ch"].get("name"):
-        text += f"\n\nТвой герой: *{S['ch']['name']}*, {S['ch'].get('cls', '?')}, HP {S['ch']['hp']}/{S['ch']['maxHp']}"
-    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
+        text += f"\n\n🧙 Твой герой: *{S['ch']['name']}*, {S['ch'].get('cls', '?')} — HP {S['ch']['hp']}/{S['ch']['maxHp']}"
+    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN, reply_markup=main_keyboard())
 
 async def cmd_new(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     S = load(uid)
     if S["ch"].get("name") or S["msgs"]:
-        keyboard = [
-            [InlineKeyboardButton("✅ Да, новая игра", callback_data="confirm_new")],
-            [InlineKeyboardButton("❌ Отмена", callback_data="cancel_new")],
-        ]
-        reply_markup = InlineKeyboardMarkup(keyboard)
-        await update.message.reply_text(
-            "У тебя уже есть герой. Начать новую игру?",
-            reply_markup=reply_markup
+        await update.effective_message.reply_text(
+            f"У тебя уже есть герой *{S['ch'].get('name', '?')}*. Начать новую игру?",
+            parse_mode=ParseMode.MARKDOWN,
+            reply_markup=confirm_new_keyboard()
         )
     else:
         await _start_new_game(update, uid)
 
 async def _start_new_game(update_or_query, uid: int):
-    S = reset(uid)
     msg = (
         "🎲 *Новая игра*\n\n"
-        "Расскажи о своём герое. Можешь написать:\n"
-        "• Имя и класс\n"
+        "Расскажи о своём герое — или просто напиши *«Начнём»* и мастер придумает всё сам!\n\n"
+        "Можешь указать:\n"
+        "• Имя и класс (например: Торин, гном-воин)\n"
         "• Мир или сеттинг\n"
-        "• Пожелания к сюжету\n\n"
-        "Или просто напиши что-нибудь вроде «Начнём» и мастер придумает всё сам!"
+        "• Пожелания к сюжету"
     )
     if hasattr(update_or_query, 'message') and update_or_query.message:
-        await update_or_query.message.reply_text(msg, parse_mode=ParseMode.MARKDOWN)
-    elif hasattr(update_or_query, 'edit_message_text'):
-        await update_or_query.edit_message_text(msg, parse_mode=ParseMode.MARKDOWN)
+        await update_or_query.message.reply_text(msg, parse_mode=ParseMode.MARKDOWN, reply_markup=main_keyboard())
     else:
-        await update_or_query.message.reply_text(msg, parse_mode=ParseMode.MARKDOWN)
-
-async def callback_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    uid = update.effective_user.id
-    if q.data == "confirm_new":
-        await _start_new_game(q, uid)
-    elif q.data == "cancel_new":
-        await q.edit_message_text("Хорошо, продолжаем текущую игру.")
+        await update_or_query.edit_message_text(msg, parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_char(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     S = load(uid)
-    await send_long(update, char_summary(S), parse_mode=ParseMode.MARKDOWN)
+    text = char_summary(S)
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🎒 Инвентарь", callback_data="show_inv"),
+         InlineKeyboardButton("👥 Команда", callback_data="show_party")],
+    ])
+    await send_long(update, text, parse_mode=ParseMode.MARKDOWN, reply_markup=kb)
 
 async def cmd_inv(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -200,11 +243,13 @@ async def cmd_party(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await send_long(update, party_summary(S), parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_roll(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    args = ctx.args
-    expr = args[0] if args else "d20"
-    adv = args[1] if len(args) > 1 else ""
-    r = roll_dice(expr, adv)
-    await update.message.reply_text(f"🎲 {r['text']}")
+    if ctx.args:
+        expr = ctx.args[0]
+        adv = ctx.args[1] if len(ctx.args) > 1 else ""
+        r = roll_dice(expr, adv)
+        await update.message.reply_text(f"🎲 {r['text']}")
+    else:
+        await update.message.reply_text("Выбери кубик:", reply_markup=dice_keyboard())
 
 async def cmd_diary(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -231,68 +276,127 @@ async def cmd_threads(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_reset(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    keyboard = [
-        [InlineKeyboardButton("✅ Да, сбросить всё", callback_data="confirm_reset")],
-        [InlineKeyboardButton("❌ Отмена", callback_data="cancel_reset")],
-    ]
     await update.message.reply_text(
         "⚠️ Это удалит героя, инвентарь, команду и всю историю. Уверен?",
-        reply_markup=InlineKeyboardMarkup(keyboard)
+        reply_markup=confirm_reset_keyboard()
     )
-
-async def callback_reset(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    uid = update.effective_user.id
-    if q.data == "confirm_reset":
-        reset(uid)
-        await q.edit_message_text("✅ Сброшено. Напиши /new чтобы начать заново.")
-    elif q.data == "cancel_reset":
-        await q.edit_message_text("Отмена.")
 
 async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     text = (
-        "⚔️ *Команды:*\n\n"
-        "/new — новая игра\n"
-        "/char — карточка героя\n"
-        "/inv — инвентарь\n"
-        "/party — команда\n"
-        "/roll d20 — бросок (например: /roll 2d6+3)\n"
-        "/diary — дневник\n"
-        "/threads — сюжетные нити\n"
-        "/reset — сбросить игру\n"
-        "/help — эта справка\n\n"
-        "Просто пиши что делает твой герой — мастер ответит."
+        "⚔️ *Как играть:*\n\n"
+        "Просто пиши что делает твой герой — мастер ответит.\n\n"
+        "*Кнопки:*\n"
+        "⚔️ Мой герой — статы и характер\n"
+        "🎒 Инвентарь — вещи\n"
+        "👥 Команда — спутники\n"
+        "🎲 Бросить d20 — кубики\n"
+        "📖 Дневник — история\n"
+        "🧵 Нити сюжета — активные линии\n"
+        "➕ Новая игра — начать заново\n\n"
+        "*Команды:*\n"
+        "/roll 2d6+3 — бросок с формулой\n"
+        "/reset — полный сброс"
     )
-    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
+    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN, reply_markup=main_keyboard())
+
+# ---- callback handler ----
+async def callback_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = update.effective_user.id
+    data = q.data
+
+    if data == "confirm_new":
+        reset(uid)
+        await _start_new_game(q, uid)
+    elif data == "cancel_new":
+        await q.edit_message_text("Хорошо, продолжаем текущую игру.")
+    elif data == "confirm_reset":
+        reset(uid)
+        await q.edit_message_text("✅ Сброшено. Нажми *➕ Новая игра* чтобы начать!", parse_mode=ParseMode.MARKDOWN)
+    elif data == "cancel_reset":
+        await q.edit_message_text("Отмена.")
+    elif data == "show_dice":
+        await q.message.reply_text("Выбери кубик:", reply_markup=dice_keyboard())
+    elif data == "show_inv":
+        S = load(uid)
+        await q.message.reply_text(inv_summary(S), parse_mode=ParseMode.MARKDOWN)
+    elif data == "show_party":
+        S = load(uid)
+        await q.message.reply_text(party_summary(S), parse_mode=ParseMode.MARKDOWN)
+    elif data.startswith("roll_"):
+        expr = data[5:]
+        r = roll_dice(expr)
+        await q.message.reply_text(f"🎲 {r['text']}")
+    elif data.startswith("action_"):
+        actions = {
+            "action_look": "Осматриваюсь вокруг и изучаю обстановку.",
+            "action_talk": "Пытаюсь заговорить с ближайшим персонажем.",
+            "action_attack": "Атакую!",
+            "action_flee": "Пытаюсь отступить и найти укрытие.",
+        }
+        action_text = actions.get(data, "")
+        if action_text:
+            await q.message.reply_text(f"_{action_text}_", parse_mode=ParseMode.MARKDOWN)
+            if uid not in _in_progress:
+                await _process_turn(q.message, uid, action_text)
 
 # ---- main message handler ----
-_in_progress: set[int] = set()
+_in_progress: set = set()
 
-async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    uid = update.effective_user.id
-    text = update.message.text or ""
-    if not text.strip():
-        return
-    if uid in _in_progress:
-        await update.message.reply_text("⏳ Мастер ещё думает, подожди...")
-        return
+async def _process_turn(message, uid: int, text: str):
     _in_progress.add(uid)
-    thinking_msg = await update.message.reply_text("🎲 Мастер пишет сцену...")
+    thinking_msg = await message.reply_text("🎲 Мастер пишет сцену...")
     try:
         result = await do_turn(uid, text)
         await thinking_msg.delete()
-        await send_long(update, result)
+        # Send with action buttons
+        parts = list(chunk(result))
+        for i, part in enumerate(parts):
+            if i == len(parts) - 1:
+                await message.reply_text(part, parse_mode=ParseMode.MARKDOWN, reply_markup=game_action_keyboard())
+            else:
+                await message.reply_text(part, parse_mode=ParseMode.MARKDOWN)
     except Exception as e:
         log.error("turn error uid=%s: %s", uid, e, exc_info=True)
         await thinking_msg.edit_text(f"❌ Ошибка: {e}")
     finally:
         _in_progress.discard(uid)
 
+async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    text = update.message.text or ""
+
+    # Handle keyboard button presses
+    if text == "⚔️ Мой герой":
+        await cmd_char(update, ctx); return
+    if text == "🎒 Инвентарь":
+        await cmd_inv(update, ctx); return
+    if text == "👥 Команда":
+        await cmd_party(update, ctx); return
+    if text == "🎲 Бросить d20":
+        await update.message.reply_text("Выбери кубик:", reply_markup=dice_keyboard()); return
+    if text == "📖 Дневник":
+        await cmd_diary(update, ctx); return
+    if text == "🧵 Нити сюжета":
+        await cmd_threads(update, ctx); return
+    if text == "➕ Новая игра":
+        await cmd_new(update, ctx); return
+    if text == "❓ Помощь":
+        await cmd_help(update, ctx); return
+
+    if not text.strip(): return
+
+    if uid in _in_progress:
+        await update.message.reply_text("⏳ Мастер ещё думает, подожди...")
+        return
+
+    await _process_turn(update.message, uid, text)
+
 # ---- main ----
 def main():
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
-        print("❌ Укажи TELEGRAM_BOT_TOKEN в config.txt!")
+        print("❌ Укажи TELEGRAM_BOT_TOKEN в config.txt или переменных окружения!")
         return
 
     app = Application.builder().token(BOT_TOKEN).build()
@@ -307,8 +411,7 @@ def main():
     app.add_handler(CommandHandler("threads", cmd_threads))
     app.add_handler(CommandHandler("reset", cmd_reset))
     app.add_handler(CommandHandler("help", cmd_help))
-    app.add_handler(CallbackQueryHandler(callback_handler, pattern="^(confirm|cancel)_new$"))
-    app.add_handler(CallbackQueryHandler(callback_reset, pattern="^(confirm|cancel)_reset$"))
+    app.add_handler(CallbackQueryHandler(callback_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
     print("🎲 D&D Мастер запущен!")
