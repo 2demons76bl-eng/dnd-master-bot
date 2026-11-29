@@ -1,0 +1,4 @@
+config.txt
+saves/
+__pycache__/
+*.pyc
