@@ -34,6 +34,7 @@ DEFAULT_STATE = {
         "narr_style": "normal", "limb_loss": False,
     },
     "npcs": [], "pLog": [], "fallen": [], "past": [],
+    "msg_count": 0,
 }
 
 def load(uid: int) -> dict:
@@ -347,4 +348,81 @@ def party_summary(S: dict) -> str:
         bar = "█"*int(p["hp"]/max(p["maxHp"],1)*5) + "░"*(5-int(p["hp"]/max(p["maxHp"],1)*5))
         st = " | " + ", ".join(p.get("status",[])) if p.get("status") else ""
         lines.append(f"• *{p['name']}* ({p.get('role','?')}) {bar} {p['hp']}/{p['maxHp']}{st}")
+    return "\n".join(lines)
+
+# ── context builders ──────────────────────────────────────
+def build_inv_context(S: dict) -> str:
+    """Контекст инвентаря для нейронки."""
+    if not S.get("inv"): return ""
+    lines = ["ИНВЕНТАРЬ:"]
+    for it in S["inv"]:
+        d = f" ({it['d']})" if it.get("d") else ""
+        lines.append(f"• {it['n']} x{it['q']}{d}")
+    return "\n".join(lines)
+
+def build_party_context(S: dict) -> str:
+    """Контекст команды/союзников для нейронки."""
+    if not S.get("party"): return ""
+    lines = ["КОМАНДА/СОЮЗНИКИ:"]
+    for p in S["party"]:
+        status = f", статусы: {', '.join(p.get('status',[]))}" if p.get("status") else ""
+        limbs = ""
+        if p.get("limbs"):
+            bad = [f"{LIMB_NAMES.get(k,k)}: {v}" for k,v in p["limbs"].items() if v != "цело"]
+            if bad: limbs = f", травмы: {', '.join(bad)}"
+        lines.append(f"• {p['name']} ({p.get('role','?')}) HP {p['hp']}/{p['maxHp']}{status}{limbs}")
+    return "\n".join(lines)
+
+def build_world_context(S: dict) -> str:
+    """Контекст мира/лора для нейронки."""
+    world = S.get("world", {})
+    lines = []
+    if world.get("name"):      lines.append(f"МИР: {world['name']}")
+    if world.get("rules"):     lines.append(f"ПРАВИЛА: {world['rules']}")
+    if world.get("lore"):      lines.append(f"ЛОР: {world['lore']}")
+    if world.get("charLore"):  lines.append(f"ЛОР ГЕРОЯ: {world['charLore']}")
+    if world.get("wishes"):    lines.append(f"ПОЖЕЛАНИЯ: {world['wishes']}")
+    return "\n".join(lines)
+
+def build_context_reminder(S: dict) -> str:
+    """Полный контекст для 3-го сообщения в цепи."""
+    lines = []
+
+    # Персонаж
+    c = S["ch"]
+    if c.get("name"):
+        lines.append(f"ПЕРСОНАЖ: {c['name']} ({c.get('cls','?')}, ур.{c['lvl']}) HP {c['hp']}/{c['maxHp']}")
+        if c.get("maxMana",0) > 0:
+            lines.append(f"Мана: {c.get('mana',0)}/{c['maxMana']}")
+        attr = f"СИЛ {c.get('str',10)} ЛОВ {c.get('dex',10)} ТЕЛ {c.get('con',10)} ИНТ {c.get('int',10)} МДР {c.get('wis',10)} ХАР {c.get('cha',10)}"
+        lines.append(f"Атрибуты: {attr}")
+        if c.get("skills"):
+            lines.append(f"Навыки: {', '.join(f'{k}:{v:+}' for k,v in c['skills'].items())}")
+        if c.get("status"):
+            lines.append(f"Статусы: {', '.join(c['status'])}")
+        limbs = c.get("limbs", {})
+        bad_limbs = [f"{LIMB_NAMES.get(k,k)}: {v}" for k,v in limbs.items() if v != "цело"]
+        if bad_limbs:
+            lines.append(f"Травмы: {', '.join(bad_limbs)}")
+        if c.get("diseases"):
+            lines.append(f"Болезни: {', '.join(c['diseases'])}")
+
+    # Инвентарь
+    inv_ctx = build_inv_context(S)
+    if inv_ctx: lines.append(inv_ctx)
+
+    # Команда
+    party_ctx = build_party_context(S)
+    if party_ctx: lines.append(party_ctx)
+
+    # Мир
+    world_ctx = build_world_context(S)
+    if world_ctx: lines.append(world_ctx)
+
+    # Нити и сцена
+    if S.get("threads"):
+        lines.append(f"НИТИ СЮЖЕТА: {'; '.join(S['threads'])}")
+    if S.get("scene"):
+        lines.append(f"СЦЕНА: {S['scene']}")
+
     return "\n".join(lines)

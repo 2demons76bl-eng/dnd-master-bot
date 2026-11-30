@@ -7,6 +7,13 @@ from telegram.ext import (
     CallbackQueryHandler, ContextTypes, filters
 )
 from telegram.constants import ParseMode
+from game_state import (
+    load, save, reset, state_text, apply_patch, roll_dice, dice_pool,
+    char_summary, inv_summary, party_summary,
+    build_inv_context, build_party_context, build_world_context, build_context_reminder
+)
+from game_prompts import build_system_prompt
+from deepseek_client import DeepSeekClient
 
 from deepseek_client import DeepSeekClient
 from game_prompts import build_system_prompt
@@ -91,7 +98,7 @@ DIFF_LABELS = {
 # ── keyboards ────────────────────────────────────────────
 def main_kb():
     return ReplyKeyboardMarkup([
-        ["⚔️ Мой герой", "🎒 Инвентарь", "👥 Команда"],
+        ["⚔️ Мой герой", "🎒 Инвентарь", "👥 Союзники"],
         ["🎲 Бросить кубик", "📖 Дневник", "🧵 Нити сюжета"],
         ["➕ Новая игра", "⚙️ Настройки", "❓ Помощь"],
     ], resize_keyboard=True, input_field_placeholder="Что делает твой герой?")
@@ -257,6 +264,9 @@ def opts_summary(opts: dict) -> str:
 async def do_turn(uid: int, player_text: str) -> str:
     S = load(uid)
     S["msgs"].append({"role": "user", "content": player_text})
+
+    # Счётчик сообщений
+    S["msg_count"] = S.get("msg_count", 0) + 1
     save(uid, S)
 
     history = S["msgs"][-12:]
@@ -264,7 +274,13 @@ async def do_turn(uid: int, player_text: str) -> str:
     pool  = dice_pool()
     opts  = S.get("opts", {})
     sys_p = build_system_prompt(opts)
-    system_prompt = sys_p + f"\n\nТЕКУЩЕЕ СОСТОЯНИЕ:\n{ctx}\n\n{pool}"
+
+    # Каждое 3-е сообщение добавляем напоминание о контексте
+    reminder = ""
+    if S["msg_count"] % 3 == 0:
+        reminder = "\n\n" + build_context_reminder(S)
+
+    system_prompt = sys_p + f"\n\nТЕКУЩЕЕ СОСТОЯНИЕ:\n{ctx}\n\n{pool}{reminder}"
 
     messages = [{"role": "system", "content": system_prompt}]
     for m in history[:-1]:
@@ -356,7 +372,7 @@ async def cmd_char(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     S = load(update.effective_user.id)
     kb = InlineKeyboardMarkup([[
         InlineKeyboardButton("🎒 Инвентарь", callback_data="show_inv"),
-        InlineKeyboardButton("👥 Команда",   callback_data="show_party"),
+        InlineKeyboardButton("👥 Союзники",  callback_data="show_party"),
     ]])
     await send_long(update, char_summary(S), parse_mode=ParseMode.MARKDOWN, reply_markup=kb)
 
@@ -399,7 +415,7 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "⚔️ *Как играть:*\n\n"
         "Просто пиши что делает твой герой.\n\n"
         "*Кнопки:*\n"
-        "⚔️ Мой герой — статы\n🎒 Инвентарь\n👥 Команда\n"
+        "⚔️ Мой герой — статы\n🎒 Инвентарь\n👥 Союзники\n"
         "🎲 Бросить кубик\n📖 Дневник\n🧵 Нити сюжета\n"
         "➕ Новая игра\n⚙️ Настройки — рейтинг, динамика, сложность\n\n"
         "*Команды:*\n/roll 2d6+3 — бросок с формулой\n/reset — полный сброс"
@@ -593,7 +609,7 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     btn_map = {
         "⚔️ Мой герой":     cmd_char,
         "🎒 Инвентарь":     cmd_inv,
-        "👥 Команда":       cmd_party,
+        "👥 Союзники":      cmd_party,
         "📖 Дневник":       cmd_diary,
         "🧵 Нити сюжета":   cmd_threads,
         "❓ Помощь":        cmd_help,
